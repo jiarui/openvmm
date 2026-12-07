@@ -1,0 +1,104 @@
+# Byte vectors for the tunnel's wire format, version 2.
+#
+# The source of this file is gateway/sdk/spec in the Aether-Sandbox repository
+# (D127 in its docs/06-decisions.md), where the specification next to it says
+# what the bytes mean. A copy goes into the OpenVMM fork, so that the tests of
+# the net_unix backend, the sandbox's end, run the same bytes as the gateway's.
+# Keep the two copies byte for byte.
+#
+# Format: a vector starts with a line that begins in the first column and is
+# not a comment. That line gives its kind, a name, and what it should decode to
+# as key=value pairs. The vector's bytes follow on indented lines, in hex,
+# separated by spaces, wrapped anywhere.
+#
+#   hello         a handshake to accept; the pairs are what it must decode to
+#   reject-hello  a handshake to refuse
+#   frame         one whole frame; `type` and `len` are what its header says
+#   reject-frame  a byte stream that a reader must refuse
+#   stream-end    an empty stream: a clean end, not an error
+#
+# hello: the gateway decodes the bytes to the fields named, and encodes those
+# fields back to the same bytes. net_unix only sends handshakes: it encodes.
+# frame: the gateway reads the frame and writes the same bytes back. net_unix
+# reads the header, and for a WELCOME also checks the version.
+
+# ---- handshakes -----------------------------------------------------------------
+
+hello plain index=0 conns=1 gso=0 session=0x00000001 max_content=1524 mac=00:15:5d:12:34:56
+  54 4e 55 31 02 00 01 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00
+hello gso index=0 conns=1 gso=1 session=0xa0000001 max_content=65536 mac=00:15:5d:00:00:02
+  54 4e 55 31 02 00 01 01 01 00 00 a0 00 00 01 00 00 15 5d 00 00 02 00 00
+hello smallest-content index=0 conns=1 gso=0 session=0xffffffff max_content=24 mac=02:00:00:00:00:01
+  54 4e 55 31 02 00 01 00 ff ff ff ff 18 00 00 00 02 00 00 00 00 01 00 00
+# Nothing opens a second connection in version 2. The fields stay for a backend with several queues.
+hello second-of-two index=1 conns=2 gso=1 session=0x00000000 max_content=1524 mac=00:15:5d:12:34:56
+  54 4e 55 31 02 01 02 01 00 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00
+hello last-of-sixteen index=15 conns=16 gso=0 session=0x12345678 max_content=65536 mac=00:15:5d:ff:ff:fe
+  54 4e 55 31 02 0f 10 00 78 56 34 12 00 00 01 00 00 15 5d ff ff fe 00 00
+
+reject-hello version-1
+  54 4e 55 31 01 00 01 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00
+reject-hello bad-magic
+  54 4e 55 30 02 00 01 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00
+reject-hello one-byte-short
+  54 4e 55 31 02 00 01 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00
+reject-hello one-byte-long
+  54 4e 55 31 02 00 01 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00 00
+reject-hello no-connections
+  54 4e 55 31 02 00 00 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00
+reject-hello index-outside-the-set
+  54 4e 55 31 02 01 01 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00
+reject-hello seventeen-connections
+  54 4e 55 31 02 00 11 00 01 00 00 00 f4 05 00 00 00 15 5d 12 34 56 00 00
+reject-hello content-too-small
+  54 4e 55 31 02 00 01 00 01 00 00 00 17 00 00 00 00 15 5d 12 34 56 00 00
+reject-hello content-too-large
+  54 4e 55 31 02 00 01 00 01 00 00 00 01 00 01 00 00 15 5d 12 34 56 00 00
+reject-hello mac-all-zero
+  54 4e 55 31 02 00 01 00 01 00 00 00 f4 05 00 00 00 00 00 00 00 00 00 00
+reject-hello mac-multicast
+  54 4e 55 31 02 00 01 00 01 00 00 00 f4 05 00 00 00 01 15 5d 12 34 56 00 00
+reject-hello nothing
+
+# ---- frames ---------------------------------------------------------------------
+
+frame welcome-plain type=3 len=4
+  03 00 00 00 04 00 00 00 02 00 00 00
+frame welcome-gso type=3 len=4
+  03 00 00 00 04 00 00 00 02 01 00 00
+# The framing is fine and the version is not. The gateway never sends this; net_unix must refuse it.
+frame welcome-of-version-1 type=3 len=4
+  03 00 00 00 04 00 00 00 01 00 00 00
+frame hello-on-the-wire type=2 len=24
+  02 00 00 00 18 00 00 00 54 4e 55 31 02 00 01 00 01 00 00 00
+  f4 05 00 00 00 15 5d 12 34 56 00 00
+# A DNS query from the sandbox (198.51.100.2) to the gateway (198.51.100.1).
+frame data-udp type=1 len=52
+  01 00 00 00 34 00 00 00 00 00 00 00 00 00 00 00 00 00
+  52 55 0a 00 00 01 00 15 5d 12 34 56 08 00
+  45 00 00 1c 00 01 00 00 40 11 26 66 c6 33 64 02 c6 33 64 01
+  9c 40 00 35 00 08 00 00
+# A coalesced TCP segment, with 16 bytes of payload where there would be several full ones.
+frame data-tcp-gso type=1 len=92
+  01 00 00 00 5c 00 00 00 01 01 42 00 b4 05 22 00 10 00
+  52 55 0a 00 00 01 00 15 5d 12 34 56 08 00
+  45 00 00 44 00 02 00 00 40 06 26 48 c6 33 64 02 c6 33 64 01
+  9c 40 00 50 00 00 00 01 00 00 00 01 80 18 10 00 00 00 00 00
+  01 01 01 01 01 01 01 01 01 01 01 01
+  61 65 74 68 65 72 2d 74 75 6e 6e 65 6c 2d 76 32
+# The sandbox asks for the gateway's MAC.
+frame data-arp type=1 len=52
+  01 00 00 00 34 00 00 00 00 00 00 00 00 00 00 00 00 00
+  ff ff ff ff ff ff 00 15 5d 12 34 56 08 06
+  00 01 08 00 06 04 00 01 00 15 5d 12 34 56 c6 33 64 02
+  00 00 00 00 00 00 c6 33 64 01
+
+# ---- streams to refuse, and an empty one ----------------------------------------
+
+reject-frame longer-than-the-limit
+  01 00 00 00 01 00 01 00
+reject-frame cut-short
+  03 00 00 00 04 00 00 00 02 01
+reject-frame header-cut-short
+  01 00 00
+stream-end empty

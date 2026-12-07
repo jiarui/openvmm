@@ -13,6 +13,7 @@ use net_backend::TxSegmentType;
 use net_backend::tests::Bufs;
 use pal_async::DefaultDriver;
 use socket2::Socket;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::io::Write;
 use std::path::Path;
@@ -126,10 +127,17 @@ fn unused_path() -> PathBuf {
     ))
 }
 
-/// Listens where the endpoint is to connect, and serves every connection
-/// the way the gateway does: answers the handshake, then relays frames. A
-/// newer connection takes over from the one before it.
+/// The other end as the gateway is: it answers the handshake with a welcome
+/// of this version of the format.
 fn other_end() -> OtherEnd {
+    other_end_answering(&[wire::PROTOCOL_VERSION, 0, 0, 0])
+}
+
+/// Listens where the endpoint is to connect, and serves every connection
+/// the way the gateway does: answers the handshake with `welcome`, then
+/// relays frames. A newer connection takes over from the one before it.
+fn other_end_answering(welcome: &[u8]) -> OtherEnd {
+    let welcome = welcome.to_vec();
     let path = unused_path();
     let listener = UnixListener::bind(&path).unwrap();
     let (hello_tx, hello) = channel();
@@ -147,11 +155,7 @@ fn other_end() -> OtherEnd {
                 let (ty, content) = read_frame(&mut reader).expect("a handshake");
                 assert_eq!(ty, wire::TYPE_HELLO);
                 let mut writer = stream;
-                write_frame(
-                    &mut writer,
-                    wire::TYPE_WELCOME,
-                    &[wire::PROTOCOL_VERSION, 0, 0, 0],
-                );
+                write_frame(&mut writer, wire::TYPE_WELCOME, &welcome);
                 hello_tx.send(parse_hello(&content)).unwrap();
                 // Only now may frames be written to it: the welcome is out.
                 sockets.lock().push(writer);
@@ -342,6 +346,124 @@ async fn restarts(driver: &DefaultDriver, endpoint: &mut UnixEndpoint) {
         futures::future::Either::Left((action, _)) => panic!("not {action:?}"),
         futures::future::Either::Right(_) => panic!("the endpoint was not told"),
     }
+}
+
+/// The byte vectors of the format on the socket, as the gateway's end keeps
+/// them: `gateway/sdk/spec/tunnel-wire-v2.vectors` in the Aether-Sandbox
+/// repository, here byte for byte. What the file's lines mean is written at
+/// its top. The gateway's tests run the same bytes against its
+/// implementation of the format, of which this end's (`wire`) is a copy by
+/// hand.
+const VECTORS: &str = include_str!("../spec/tunnel-wire-v2.vectors");
+
+/// One vector of [`VECTORS`]: its kind and name, what it should decode to,
+/// and its bytes.
+struct Vector {
+    kind: &'static str,
+    name: &'static str,
+    fields: BTreeMap<&'static str, &'static str>,
+    bytes: Vec<u8>,
+}
+
+/// Reads every vector in the file, or says which line is wrong.
+fn parse(text: &'static str) -> Result<Vec<Vector>, String> {
+    let mut vectors = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = index + 1;
+        if raw.trim().is_empty() {
+            continue;
+        }
+        if raw.starts_with(char::is_whitespace) {
+            // Bytes of the vector above.
+            let vector: &mut Vector = vectors
+                .last_mut()
+                .ok_or_else(|| format!("{line}: bytes before any vector"))?;
+            for token in raw.split_whitespace() {
+                if token.len() != 2 {
+                    return Err(format!("{line}: not one byte in hex: {token}"));
+                }
+                let byte = u8::from_str_radix(token, 16)
+                    .map_err(|_| format!("{line}: not one byte in hex: {token}"))?;
+                vector.bytes.push(byte);
+            }
+            continue;
+        }
+        if raw.starts_with('#') {
+            continue;
+        }
+        let mut words = raw.split_whitespace();
+        let kind = words.next().ok_or_else(|| format!("{line}: no kind"))?;
+        let name = words
+            .next()
+            .ok_or_else(|| format!("{line}: {kind}: no name"))?;
+        let mut fields = BTreeMap::new();
+        for word in words {
+            let (key, value) = word
+                .split_once('=')
+                .ok_or_else(|| format!("{line}: {kind} {name}: not key=value: {word}"))?;
+            fields.insert(key, value);
+        }
+        vectors.push(Vector {
+            kind,
+            name,
+            fields,
+            bytes: Vec::new(),
+        });
+    }
+    Ok(vectors)
+}
+
+fn vectors() -> Vec<Vector> {
+    parse(VECTORS).expect("the vectors file is read")
+}
+
+fn of_kind<'a>(vectors: &'a [Vector], kind: &str) -> impl Iterator<Item = &'a Vector> {
+    vectors.iter().filter(move |vector| vector.kind == kind)
+}
+
+/// The vector of `name`.
+fn named<'a>(vectors: &'a [Vector], name: &str) -> &'a Vector {
+    vectors
+        .iter()
+        .find(|vector| vector.name == name)
+        .unwrap_or_else(|| panic!("no vector {name}"))
+}
+
+/// A field as a number: `0x` makes it hexadecimal, anything else decimal.
+fn number(vector: &Vector, key: &str) -> u64 {
+    let value = vector
+        .fields
+        .get(key)
+        .unwrap_or_else(|| panic!("{}: no {key}", vector.name));
+    value
+        .strip_prefix("0x")
+        .map(|hex| u64::from_str_radix(hex, 16))
+        .unwrap_or_else(|| value.parse())
+        .unwrap_or_else(|e| panic!("{}: {key} is not a number: {e}", vector.name))
+}
+
+/// The `mac` field, written as six bytes in hex with colons.
+fn mac(vector: &Vector) -> [u8; 6] {
+    let value = vector
+        .fields
+        .get("mac")
+        .unwrap_or_else(|| panic!("{}: no mac", vector.name));
+    let parts: Vec<&str> = value.split(':').collect();
+    assert_eq!(parts.len(), 6, "{}: mac", vector.name);
+    let mut out = [0u8; 6];
+    for (byte, part) in out.iter_mut().zip(parts) {
+        *byte =
+            u8::from_str_radix(part, 16).unwrap_or_else(|e| panic!("{}: mac: {e}", vector.name));
+    }
+    out
+}
+
+/// A reader's buffer that holds what has come so far of `bytes`.
+fn buffered(bytes: &[u8]) -> RxBuffer {
+    let mut buf = RxBuffer::new();
+    buf.bytes[..bytes.len()].copy_from_slice(bytes);
+    buf.end = bytes.len();
+    buf
 }
 
 #[pal_async_test::async_test]
@@ -835,4 +957,304 @@ fn the_handshake_and_frame_headers_round_trip() {
         csum_offset: 16,
     };
     assert_eq!(VnetHdr::parse(&encoded(&hdr)), hdr);
+}
+
+#[test]
+fn the_vectors_file_is_well_formed_and_its_names_are_unique() {
+    let vectors = vectors();
+    for kind in [
+        "hello",
+        "reject-hello",
+        "frame",
+        "reject-frame",
+        "stream-end",
+    ] {
+        assert!(
+            of_kind(&vectors, kind).next().is_some(),
+            "no vector of kind {kind}"
+        );
+    }
+    let mut names: Vec<&str> = vectors.iter().map(|vector| vector.name).collect();
+    names.sort_unstable();
+    let before = names.len();
+    names.dedup();
+    assert_eq!(names.len(), before, "a name is used twice");
+    for vector in &vectors {
+        match vector.kind {
+            "hello" => assert_eq!(vector.bytes.len(), wire::HELLO_LEN, "{}", vector.name),
+            // A refused handshake may be any length at all: too short, too long, or wrong.
+            "reject-hello" => {}
+            "frame" => {
+                assert!(vector.bytes.len() >= wire::HEADER_LEN, "{}", vector.name);
+                number(vector, "type");
+                number(vector, "len");
+            }
+            "reject-frame" => assert!(!vector.bytes.is_empty(), "{}", vector.name),
+            "stream-end" => assert!(vector.bytes.is_empty(), "{}", vector.name),
+            other => panic!("unknown kind {other}"),
+        }
+    }
+}
+
+/// This end only sends handshakes, so what its copy of the format has to
+/// agree on is that the handshake it makes of these fields is the gateway's
+/// bytes.
+#[test]
+fn every_hello_of_the_vectors_encodes_to_its_bytes() {
+    let vectors = vectors();
+    let hellos: Vec<_> = of_kind(&vectors, "hello").collect();
+    assert!(hellos.len() >= 2, "there is hardly anything to check");
+    for vector in hellos {
+        let hello = Hello {
+            index: number(vector, "index") as u8,
+            conns: number(vector, "conns") as u8,
+            gso: number(vector, "gso") != 0,
+            session: number(vector, "session") as u32,
+            max_content: number(vector, "max_content") as u32,
+            mac: mac(vector),
+        };
+        assert_eq!(
+            hello.encode().as_slice(),
+            vector.bytes.as_slice(),
+            "{}",
+            vector.name
+        );
+        assert_eq!(parse_hello(&vector.bytes), hello, "{}", vector.name);
+    }
+}
+
+/// The two handshakes this end makes: one connection, for a guest with and
+/// for one without segmentation offload. Both have to be among the vectors,
+/// or the gateway is being sent a handshake its tests never saw.
+#[test]
+fn the_handshakes_this_end_makes_are_among_the_vectors() {
+    let vectors = vectors();
+    for gso in [false, true] {
+        let max_content = if gso {
+            wire::MAX_CONTENT as u32
+        } else {
+            PLAIN_CONTENT
+        };
+        let vector = of_kind(&vectors, "hello")
+            .find(|vector| {
+                number(vector, "index") == 0
+                    && number(vector, "conns") == 1
+                    && (number(vector, "gso") != 0) == gso
+                    && number(vector, "max_content") == u64::from(max_content)
+            })
+            .unwrap_or_else(|| {
+                panic!("no hello vector for gso = {gso} and max_content = {max_content}")
+            });
+        let sent = Hello {
+            index: 0,
+            conns: 1,
+            gso,
+            session: number(vector, "session") as u32,
+            max_content,
+            mac: mac(vector),
+        };
+        assert_eq!(
+            sent.encode().as_slice(),
+            vector.bytes.as_slice(),
+            "{}",
+            vector.name
+        );
+    }
+}
+
+/// After the handshake this end reads the header of every frame that comes
+/// and writes the header of every frame the guest sends. Both have to be
+/// the gateway's bytes.
+#[test]
+fn every_frame_of_the_vectors_has_the_header_it_names() {
+    for vector in of_kind(&vectors(), "frame") {
+        let ty = number(vector, "type") as u8;
+        let len = number(vector, "len") as usize;
+        let (header, content) = vector.bytes.split_at(wire::HEADER_LEN);
+        assert_eq!(
+            wire::parse_header(header).unwrap(),
+            (ty, len),
+            "{}",
+            vector.name
+        );
+        assert_eq!(wire::frame_header(ty, len), header, "{}", vector.name);
+        assert_eq!(
+            content.len(),
+            len,
+            "{}: the content is not as long as it says",
+            vector.name
+        );
+    }
+}
+
+/// What the reader of frames makes of the streams a reader must refuse. A
+/// header that is whole and says what no frame after the handshake may, it
+/// refuses; a header that is not whole, it waits for the rest of, and it is
+/// the end of the stream, which `receive` makes an error, that refuses that
+/// one.
+#[test]
+fn the_streams_a_reader_must_refuse_are_refused() {
+    for vector in of_kind(&vectors(), "reject-frame") {
+        let outcome = buffered(&vector.bytes).peek();
+        if vector.bytes.len() < wire::HEADER_LEN {
+            assert!(
+                outcome.is_ok_and(|found| found.is_none()),
+                "{}: the reader did not wait for the rest",
+                vector.name
+            );
+        } else {
+            assert_eq!(
+                outcome.unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "{}",
+                vector.name
+            );
+        }
+    }
+}
+
+/// The first frame on the socket, as the vectors have it: for a guest that
+/// takes no coalesced frames, the vector's frame but for the session, which
+/// is the connection's own.
+#[pal_async_test::async_test]
+async fn the_handshake_on_the_wire_is_one_of_the_vectors(driver: DefaultDriver) {
+    let vectors = vectors();
+    let vector = named(&vectors, "hello-on-the-wire");
+    let other = other_end();
+    let (_, mut queue, mut pool) =
+        connected(&driver, &other.path, all_offloads(false), &[RxId(0)]).await;
+    other.send.send(vec![0; VnetHdr::LEN + 60]).unwrap();
+    assert_eq!(received(&driver, queue.as_mut(), &mut pool, 1).await, [0]);
+
+    let hello = other.hello.recv_timeout(SOON).unwrap();
+    let mut on_the_wire = wire::frame_header(wire::TYPE_HELLO, wire::HELLO_LEN).to_vec();
+    on_the_wire.extend_from_slice(&hello.encode());
+    let mut expected = vector.bytes.clone();
+    expected[wire::HEADER_LEN + 8..wire::HEADER_LEN + 12]
+        .copy_from_slice(&hello.session.to_le_bytes());
+    assert_eq!(on_the_wire, expected);
+}
+
+/// The answer to the handshake, as the vectors have it: taken by its version,
+/// whatever its second byte says, and refused otherwise.
+#[pal_async_test::async_test]
+async fn a_welcome_of_the_vectors_is_taken_by_its_version_and_nothing_else(driver: DefaultDriver) {
+    let vectors = vectors();
+    let welcomes = of_kind(&vectors, "frame")
+        .filter(|vector| number(vector, "type") == u64::from(wire::TYPE_WELCOME));
+    for vector in welcomes {
+        let answer = &vector.bytes[wire::HEADER_LEN..];
+        let other = other_end_answering(answer);
+        let (mut endpoint, mut queue, mut pool) =
+            connected(&driver, &other.path, all_offloads(false), &[RxId(0)]).await;
+        if Hello::welcome_is_current(answer) {
+            other.send.send(vec![0; VnetHdr::LEN + 60]).unwrap();
+            assert_eq!(
+                received(&driver, queue.as_mut(), &mut pool, 1).await,
+                [0],
+                "{}: connected, and the frame came through",
+                vector.name
+            );
+        } else {
+            let link = endpoint.link.clone();
+            until(&driver, queue.as_mut(), &mut pool, |_, _| {
+                (!link.is_up()).then_some(())
+            })
+            .await;
+            restarts(&driver, &mut endpoint).await;
+            assert_eq!(
+                queue.rx_poll(&mut pool, &mut [RxId(0)]).unwrap(),
+                0,
+                "{}: nothing came through",
+                vector.name
+            );
+        }
+    }
+}
+
+/// The data frames of the vectors, both ways: what the guest sends goes on
+/// the socket with the vector's header, and what comes from the socket
+/// reaches the guest with what that header leaves for it.
+#[pal_async_test::async_test]
+async fn the_data_frames_of_the_vectors_pass_both_ways_as_they_are(driver: DefaultDriver) {
+    let vectors = vectors();
+    let data: Vec<&Vector> = of_kind(&vectors, "frame")
+        .filter(|vector| number(vector, "type") == u64::from(wire::TYPE_DATA))
+        .collect();
+    // How each is sent, and what each leaves for the guest, is written below
+    // by name.
+    assert_eq!(data.len(), 3, "the vectors gained a data frame");
+    let other = other_end();
+    let (_, mut queue, mut pool) = connected(&driver, &other.path, all_offloads(true), &[]).await;
+    let ids: Vec<u32> = (0..data.len() as u32).collect();
+    let buffers: Vec<RxId> = ids.iter().map(|&id| RxId(id)).collect();
+    queue.rx_avail(&mut pool, &buffers);
+
+    for (id, vector) in data.iter().enumerate() {
+        let (_, body) = vector.bytes.split_at(wire::HEADER_LEN);
+        // How the guest sends the packet, as virtio-net's front end would
+        // describe it: the query and the request with nothing left to do;
+        // the coalesced segment as one, over IPv4, to be segmented, with 32
+        // bytes of TCP header.
+        let (flags, l4_len, max_segment_size) = match vector.name {
+            "data-tcp-gso" => (
+                TxFlags::new()
+                    .with_offload_tcp_segmentation(true)
+                    .with_offload_tcp_checksum(true)
+                    .with_is_ipv4(true),
+                32,
+                1460,
+            ),
+            _ => (TxFlags::new(), 0, 0),
+        };
+        transmit(
+            &mut pool,
+            queue.as_mut(),
+            id as u32,
+            flags,
+            l4_len,
+            max_segment_size,
+            &body[VnetHdr::LEN..],
+        );
+        other.send.send(body.to_vec()).unwrap();
+    }
+
+    assert_eq!(
+        done(&driver, queue.as_mut(), &mut pool, data.len()).await,
+        ids
+    );
+    for vector in &data {
+        assert_eq!(
+            other.received.recv_timeout(SOON).unwrap(),
+            &vector.bytes[wire::HEADER_LEN..],
+            "{}: on the socket",
+            vector.name
+        );
+    }
+    assert_eq!(
+        received(&driver, queue.as_mut(), &mut pool, data.len()).await,
+        ids
+    );
+    for (id, vector) in data.iter().enumerate() {
+        let (_, body) = vector.bytes.split_at(wire::HEADER_LEN);
+        assert_eq!(
+            guest_bytes(&pool, id as u64 * 2048, body.len() - VnetHdr::LEN),
+            &body[VnetHdr::LEN..],
+            "{}: in the guest",
+            vector.name
+        );
+        // What the header leaves for the guest: the segment's checksum to
+        // complete, and the frame to segment; nothing for the others.
+        let (offload, l4_protocol) = match vector.name {
+            "data-tcp-gso" => (
+                RxOffload::tcp_gso(RxGsoProtocol::TcpV4, 14 + 20 + 32, 1460, Some(14 + 20)),
+                L4Protocol::Tcp,
+            ),
+            _ => (RxOffload::default(), L4Protocol::Unknown),
+        };
+        let metadata = pool.rx_metadata(RxId(id as u32)).unwrap();
+        assert_eq!(metadata.len, body.len() - VnetHdr::LEN, "{}", vector.name);
+        assert_eq!(metadata.offload, offload, "{}", vector.name);
+        assert_eq!(metadata.l4_protocol, l4_protocol, "{}", vector.name);
+    }
 }

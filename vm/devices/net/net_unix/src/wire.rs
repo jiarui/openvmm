@@ -16,7 +16,8 @@
 //! the guest to the other end and back unchanged in meaning.
 //!
 //! The gateway at the other end has its own implementation of this format (the
-//! `tunnel-wire` crate of Aether-Sandbox). The two are kept identical by hand.
+//! `aether-gateway-sdk` crate of Aether-Sandbox). The two are copies by hand,
+//! held together by the byte vectors in `spec`, which the tests of both run.
 
 use std::io;
 
