@@ -1,0 +1,36 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "net_unix"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+net_backend.workspace = true
+net_backend_resources.workspace = true
+
+vm_resource.workspace = true
+
+inspect.workspace = true
+inspect_counters.workspace = true
+pal_async.workspace = true
+unix_socket.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracelimit.workspace = true
+
+[dev-dependencies]
+guestmem.workspace = true
+pal_async_test.workspace = true
+socket2.workspace = true
+test_with_tracing.workspace = true
+
+[lints]
+workspace = true

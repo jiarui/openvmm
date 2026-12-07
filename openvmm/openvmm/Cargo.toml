@@ -36,6 +36,7 @@ virt_whp = ["openvmm_resources/virt_whp", "openvmm_hypervisors/virt_whp"]
 
 net_consomme = ["openvmm_resources/net_consomme"]
 net_tap = ["openvmm_resources/net_tap"]
+net_unix = ["openvmm_resources/net_unix"]
 
 disk_blob = ["openvmm_resources/disk_blob"]
 disk_crypt = ["openvmm_resources/disk_crypt"]

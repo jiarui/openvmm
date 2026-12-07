@@ -901,12 +901,21 @@ The openhcl personality requires explicit --hv --vtl2."#
     pub virtio_vsock_vhost_cid: Option<u32>,
 
     /// expose a virtio network with the given backend (dio | vmnic | tap |
-    /// none)
+    /// unix | none)
     ///
     /// Prefix with `uh:` to add this NIC via Mana emulation through OpenHCL,
     /// `vtl2:` to assign this NIC to VTL2, or `pcie_port=<port_name>:` to
     /// expose the NIC over emulated PCIe at the specified port.
     /// Prefix with `mac=<XX-XX-XX-XX-XX-XX>:` to set the guest MAC address.
+    /// Prefix with `rx_gso:` to advertise guest TCP segmentation offload,
+    /// so that the guest is sent coalesced frames. This is disabled by default
+    /// until mergeable receive buffers are supported.
+    ///
+    /// For unix, give the path of the Unix stream socket the NIC's frames are
+    /// carried on: 10 bytes of virtio net header, then the Ethernet frame, each
+    /// frame preceded by an 8-byte header. Everything after `unix:` is the
+    /// path, colons included:
+    ///   --virtio-net pcie_port=rp0:unix:D:\vm\net.sock
     #[clap(long)]
     pub virtio_net: Vec<NicConfigCli>,
 
@@ -3050,6 +3059,9 @@ pub enum EndpointConfigCli {
     Tap {
         name: String,
     },
+    Unix {
+        path: String,
+    },
 }
 
 /// Parsed host port forwarding configuration from the CLI.
@@ -3170,6 +3182,14 @@ impl FromStr for EndpointConfigCli {
             ["tap", name] => EndpointConfigCli::Tap {
                 name: (*name).to_owned(),
             },
+            // The path may hold colons of its own, as a Windows drive letter.
+            ["unix", rest @ ..] if !rest.is_empty() => {
+                let path = rest.join(":");
+                if path.is_empty() {
+                    return Err("the unix backend needs the path of a socket after `unix:`".into());
+                }
+                EndpointConfigCli::Unix { path }
+            }
             _ => return Err("invalid network backend".into()),
         };
 
@@ -5060,7 +5080,24 @@ mod tests {
             _ => panic!("Expected Tap variant"),
         }
 
+        // Test unix
+        match EndpointConfigCli::from_str("unix:/tmp/net.sock").unwrap() {
+            EndpointConfigCli::Unix { path } => {
+                assert_eq!(path, "/tmp/net.sock");
+            }
+            _ => panic!("Expected Unix variant"),
+        }
+
+        // Test unix with a path that holds colons of its own
+        match EndpointConfigCli::from_str("unix:C:\\vm\\net.sock").unwrap() {
+            EndpointConfigCli::Unix { path } => {
+                assert_eq!(path, "C:\\vm\\net.sock");
+            }
+            _ => panic!("Expected Unix variant"),
+        }
+
         // Test error case
+        assert!(EndpointConfigCli::from_str("unix:").is_err());
         assert!(EndpointConfigCli::from_str("invalid").is_err());
     }
 
@@ -5115,6 +5152,22 @@ mod tests {
         let config = NicConfigCli::from_str("pcie_port=rp0:none").unwrap();
         assert_eq!(config.pcie_port.unwrap(), "rp0".to_string());
         assert!(matches!(config.endpoint, EndpointConfigCli::None));
+
+        // Test with pcie_port, a MAC address, rx_gso and a unix path with a drive letter
+        let config = NicConfigCli::from_str(
+            "pcie_port=rp0:mac=00-15-5d-12-12-14:rx_gso:unix:C:\\vm\\net.sock",
+        )
+        .unwrap();
+        assert_eq!(config.pcie_port.unwrap(), "rp0".to_string());
+        assert_eq!(
+            config.mac_address,
+            Some(MacAddress::new([0x00, 0x15, 0x5d, 0x12, 0x12, 0x14]))
+        );
+        assert!(config.enable_rx_gso);
+        assert!(matches!(
+            config.endpoint,
+            EndpointConfigCli::Unix { ref path } if path == "C:\\vm\\net.sock"
+        ));
 
         // Test error cases
         assert!(NicConfigCli::from_str("queues=invalid:none").is_err());

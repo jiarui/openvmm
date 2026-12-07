@@ -5312,6 +5312,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "net_unix"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures",
+ "getrandom 0.4.2",
+ "guestmem",
+ "inspect",
+ "inspect_counters",
+ "net_backend",
+ "net_backend_resources",
+ "pal_async",
+ "pal_async_test",
+ "parking_lot",
+ "socket2",
+ "test_with_tracing",
+ "thiserror 2.0.16",
+ "tracelimit",
+ "tracing",
+ "unix_socket",
+ "vm_resource",
+]
+
+[[package]]
 name = "netvsp"
 version = "0.0.0"
 dependencies = [
@@ -6468,6 +6493,7 @@ dependencies = [
  "net_consomme",
  "net_dio",
  "net_tap",
+ "net_unix",
  "netvsp",
  "nvme",
  "nvme_test",

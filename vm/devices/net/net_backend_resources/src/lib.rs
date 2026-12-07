@@ -25,6 +25,26 @@ pub mod null {
     }
 }
 
+/// Unix stream socket backend.
+pub mod unix {
+    use mesh::MeshPayload;
+    use vm_resource::ResourceId;
+    use vm_resource::kind::NetEndpointHandleKind;
+
+    /// Handle to a network endpoint reached over a Unix stream socket. The
+    /// frames of the guest's NIC travel on the socket, each behind a virtio-net
+    /// header, to a process that decides what becomes of them.
+    #[derive(Debug, MeshPayload)]
+    pub struct UnixHandle {
+        /// The path of the socket to connect to.
+        pub path: String,
+    }
+
+    impl ResourceId<NetEndpointHandleKind> for UnixHandle {
+        const ID: &'static str = "unix";
+    }
+}
+
 /// Consomme backend.
 pub mod consomme {
     use mesh::MeshPayload;

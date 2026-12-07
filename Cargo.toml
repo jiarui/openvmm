@@ -310,6 +310,7 @@ consomme = { path = "vm/devices/net/net_consomme/consomme" }
 net_dio = { path = "vm/devices/net/net_dio" }
 net_mana = { path = "vm/devices/net/net_mana" }
 net_tap = { path = "vm/devices/net/net_tap" }
+net_unix = { path = "vm/devices/net/net_unix" }
 net_packet_capture = { path = "vm/devices/net/net_packet_capture" }
 netvsp = { path = "vm/devices/net/netvsp" }
 netvsp_protocol = { path = "vm/devices/net/netvsp_protocol" }

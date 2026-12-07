@@ -16,6 +16,9 @@ tpm = ["dep:tpm_device"]
 # Enable building with /dev/mshv support.
 virt_mshv = ["dep:virt_mshv"]
 
+# Enable building the Unix stream socket network backend.
+net_unix = ["dep:net_unix"]
+
 # Enable building with KVM support.
 virt_kvm = ["dep:virt_kvm"]
 
@@ -72,6 +75,7 @@ scsidisk.workspace = true
 # Network backends
 net_backend.workspace = true
 net_consomme = { workspace = true, optional = true }
+net_unix = { workspace = true, optional = true }
 
 # Virtio devices
 virtio.workspace = true

@@ -2470,6 +2470,9 @@ fn parse_endpoint(
             .into_resource()
         }
         EndpointConfigCli::None => net_backend_resources::null::NullHandle.into_resource(),
+        EndpointConfigCli::Unix { path } => {
+            net_backend_resources::unix::UnixHandle { path: path.clone() }.into_resource()
+        }
         EndpointConfigCli::Dio { id } => cfg_select! {
             windows => {{
                 let (port_id, port) = new_switch_port(id.as_deref())?;
